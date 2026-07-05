@@ -1,0 +1,1182 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>FLOODLINE 침수지도 — 건물 단위 실시간 침수위험 경보</title>
+<meta name="description" content="행정동이 아닌 건물 블록. 공공데이터 8종과 자체 스마트 빗물받이 센서로 우리 집의 침수위험지수를 실시간 계산하고, 위험 전에 알립니다."/>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%2359e0ff' d='M12 2C8 8 5 11.5 5 15a7 7 0 0 0 14 0c0-3.5-3-7-7-13z'/></svg>"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pretendard/1.3.9/static/pretendard.min.css"/>
+<style>
+  :root{
+    --abyss:#060b16;
+    --ink:#e9f2ff;
+    --mut:rgba(206,226,255,.62);
+    --line:rgba(151,193,255,.16);
+    --tide:#59e0ff;
+    --safe:#3ec97e; --watch:#ffd166; --warn:#ff8a3d; --danger:#ff4d5a;
+    --stage:#3ec97e;
+    --glass:rgba(8,14,26,.62);
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:auto}
+  body{
+    font-family:"Pretendard Variable",Pretendard,-apple-system,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;
+    background:var(--abyss);
+    color:var(--ink);
+    overflow-x:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  ::selection{background:rgba(89,224,255,.28)}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  a{color:inherit;text-decoration:none}
+  em,i{font-style:normal}
+  h1,h2,p{word-break:keep-all}
+
+  /* ---------- 고정 레이어 ---------- */
+  #scene{position:fixed;inset:0;width:100vw;height:100vh;z-index:0;display:block}
+  .vignette{position:fixed;inset:0;z-index:3;pointer-events:none;
+    background:radial-gradient(125% 125% at 50% 38%, transparent 52%, rgba(3,6,12,.72) 100%)}
+  .grain{position:fixed;inset:0;z-index:4;pointer-events:none;opacity:.05;mix-blend-mode:overlay;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/><feColorMatrix type='saturate' values='0'/></filter><rect width='140' height='140' filter='url(%23n)' opacity='0.55'/></svg>")}
+  #glow{position:fixed;z-index:1;width:560px;height:560px;left:0;top:0;pointer-events:none;
+    background:radial-gradient(circle, rgba(89,224,255,.07), transparent 62%);
+    transform:translate(-50%,-50%);mix-blend-mode:screen}
+
+  /* ---------- 프로스트 인트로 ---------- */
+  #frost{position:fixed;inset:0;z-index:30;pointer-events:none;
+    background:
+      radial-gradient(7px 11px at 18% 26%, rgba(255,255,255,.55), transparent 65%),
+      radial-gradient(5px 8px at 72% 18%, rgba(255,255,255,.45), transparent 65%),
+      radial-gradient(9px 14px at 84% 62%, rgba(255,255,255,.5), transparent 65%),
+      radial-gradient(4px 7px at 32% 74%, rgba(255,255,255,.4), transparent 65%),
+      radial-gradient(6px 10px at 55% 44%, rgba(255,255,255,.42), transparent 65%),
+      radial-gradient(5px 9px at 8% 58%, rgba(255,255,255,.38), transparent 65%),
+      linear-gradient(135deg, rgba(224,236,246,.5), rgba(188,206,224,.32));
+    backdrop-filter:blur(26px) saturate(118%) brightness(1.05);
+    -webkit-backdrop-filter:blur(26px) saturate(118%) brightness(1.05);
+    clip-path:inset(0% 0% 0% 0%);
+    -webkit-clip-path:inset(0% 0% 0% 0%);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
+  #frost svg{width:44px;height:44px;filter:drop-shadow(0 4px 14px rgba(40,110,180,.5))}
+  #frost b{font-size:15px;letter-spacing:.42em;padding-left:.42em;color:#123a5e;font-weight:800}
+  #frost .hint{position:absolute;bottom:52px;font-size:10.5px;letter-spacing:.3em;color:rgba(18,58,94,.75);
+    display:flex;align-items:center;gap:12px}
+  #frost .hint::after{content:"";width:40px;height:1px;background:rgba(18,58,94,.5);animation:wipe 1.6s ease-in-out infinite}
+  @keyframes wipe{0%{transform:scaleX(0);transform-origin:left}55%{transform:scaleX(1);transform-origin:left}56%{transform-origin:right}100%{transform:scaleX(0);transform-origin:right}}
+
+  /* ---------- 내비 ---------- */
+  nav{position:fixed;top:0;left:0;right:0;z-index:40;display:flex;justify-content:space-between;align-items:center;
+    padding:20px 40px;transition:background .5s,border-color .5s;border-bottom:1px solid transparent;
+    background:linear-gradient(rgba(6,11,22,.4),transparent)}
+  nav.on{background:rgba(6,11,22,.6);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-color:var(--line)}
+  .brand{display:flex;align-items:center;gap:11px}
+  .brand svg{width:20px;height:20px;filter:drop-shadow(0 0 8px rgba(89,224,255,.6))}
+  .brand b{font-weight:800;letter-spacing:.3em;font-size:14px;padding-left:.3em}
+  .brand span{font-size:12px;color:var(--mut);letter-spacing:.14em;border-left:1px solid var(--line);padding-left:11px}
+  .links{display:flex;align-items:center;gap:26px;font-size:12.5px;letter-spacing:.08em}
+  .links>button{color:var(--mut);transition:color .3s;padding:4px 0}
+  .links>button:hover{color:var(--ink)}
+  .btn{display:inline-flex;align-items:center;gap:9px;border-radius:999px;letter-spacing:.02em;
+    transition:transform .35s cubic-bezier(.2,.9,.25,1),box-shadow .35s,background .35s,border-color .35s}
+  .btn:focus-visible{outline:2px solid var(--tide);outline-offset:3px}
+  .btn.mini{border:1px solid rgba(89,224,255,.45);color:var(--tide);padding:9px 18px;font-size:12.5px;font-weight:600}
+  .btn.mini:hover{background:rgba(89,224,255,.1)}
+  .btn.solid{background:linear-gradient(120deg,#63e4ff,#3ba4ff);color:#04121f;font-weight:700;padding:15px 30px;font-size:14.5px;
+    box-shadow:0 10px 34px -8px rgba(72,196,255,.5)}
+  .btn.solid:hover{transform:translateY(-2px);box-shadow:0 16px 42px -8px rgba(72,196,255,.62)}
+  .btn.ghost{border:1px solid var(--line);color:var(--ink);padding:15px 28px;font-size:14.5px;font-weight:500}
+  .btn.ghost:hover{border-color:rgba(151,193,255,.45);background:rgba(151,193,255,.06)}
+
+  /* ---------- 진행 레일 ---------- */
+  #rail{position:fixed;right:26px;top:50%;transform:translateY(-50%);z-index:40;display:flex;flex-direction:column;gap:16px}
+  #rail .dot{display:flex;align-items:center;flex-direction:row-reverse;gap:10px;padding:2px}
+  #rail i{width:8px;height:8px;border-radius:50%;border:1px solid rgba(151,193,255,.4);transition:all .4s;display:block}
+  #rail span{font-size:10.5px;letter-spacing:.22em;color:var(--mut);opacity:0;transform:translateX(6px);transition:all .35s}
+  #rail .dot:hover span{opacity:.9;transform:none}
+  #rail .dot.on i{background:var(--stage);border-color:var(--stage);box-shadow:0 0 12px var(--stage)}
+  #rail .dot.on span{opacity:1;transform:none;color:var(--ink)}
+
+  /* ---------- 라이브 HUD ---------- */
+  #hud{position:fixed;left:30px;bottom:26px;z-index:39;opacity:0;pointer-events:none;transform:translateY(18px);
+    display:flex;align-items:center;gap:13px;padding:11px 20px;border-radius:999px;
+    background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    transition:opacity .6s,transform .6s;font-size:13px;white-space:nowrap}
+  #hud.on{opacity:1;transform:none}
+  #hud.off{opacity:0!important;transform:translateY(18px)!important}
+  #hud .d{width:9px;height:9px;border-radius:50%;background:var(--stage);box-shadow:0 0 12px var(--stage);transition:background .4s,box-shadow .4s}
+  #hud b{font-weight:700;letter-spacing:.06em}
+  #hud .mm{font-variant-numeric:tabular-nums;color:var(--mut)}
+  #hud .mm b{color:var(--ink);font-size:14.5px}
+  #hud .sep{width:1px;height:12px;background:var(--line)}
+  #hud small{font-size:10.5px;letter-spacing:.18em;color:var(--mut)}
+
+  /* ---------- 스크롤 구조 ---------- */
+  main{position:relative;z-index:2}
+  .space{position:relative}
+  .space[data-accent="tide"]{--acc:var(--tide)} .space[data-accent="safe"]{--acc:var(--safe)}
+  .space[data-accent="watch"]{--acc:var(--watch)} .space[data-accent="warn"]{--acc:var(--warn)}
+  .space[data-accent="danger"]{--acc:var(--danger)}
+  #s0{height:185vh} #s1,#s2,#s3,#s4{height:155vh} #s5{height:215vh}
+  .stick{position:sticky;top:0;height:100vh;display:flex;align-items:center;overflow:hidden}
+
+  .ln{display:block;overflow:hidden}
+  .ln i{display:block;transform:translateY(115%)}
+
+  /* ---------- 히어로 (겹침 해결: 우측 스크롤 큐 · vh 캡 · 하단 세이프존) ---------- */
+  .hero-scrim{position:absolute;inset:0;pointer-events:none;
+    background:linear-gradient(102deg, rgba(4,9,18,.82) 0%, rgba(4,9,18,.55) 34%, rgba(4,9,18,.16) 58%, transparent 72%)}
+  .hero-inner{position:relative;padding:110px 7vw 150px;max-width:920px}
+  .eyebrow{display:flex;align-items:center;gap:14px;font-size:11px;letter-spacing:.32em;text-transform:uppercase;
+    color:var(--acc,var(--tide));font-weight:600;margin-bottom:26px}
+  .eyebrow::before{content:"";width:34px;height:1px;background:currentColor;opacity:.7}
+  h1{font-size:clamp(2.2rem, min(5.8vw, 8vh), 4.8rem);font-weight:800;line-height:1.13;letter-spacing:-.045em;
+    text-shadow:0 2px 30px rgba(3,8,18,.55)}
+  h1 .thin{font-weight:250;letter-spacing:-.03em;color:rgba(233,242,255,.92)}
+  h1 em{background:linear-gradient(100deg,#7ee9ff,#4d9dff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .spec{display:flex;flex-wrap:wrap;row-gap:14px;margin-top:34px}
+  .spec>div{padding:2px 26px;border-left:1px solid rgba(151,193,255,.28)}
+  .spec>div:first-child{padding-left:0;border-left:0}
+  .spec b{display:block;font-size:19px;font-weight:800;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+  .spec small{display:block;margin-top:5px;font-size:10.5px;letter-spacing:.2em;color:var(--mut);text-transform:uppercase}
+  .tag{margin-top:26px;font-size:17px;font-weight:500;color:rgba(233,242,255,.92)}
+  .tag strong{color:var(--tide);font-weight:700}
+  .btn-row{display:flex;gap:14px;margin-top:36px;flex-wrap:wrap}
+  .scroll-cue{position:absolute;right:34px;bottom:44px;display:flex;flex-direction:column;align-items:center;gap:10px;
+    font-size:10px;letter-spacing:.34em;color:var(--mut);writing-mode:vertical-rl}
+  .scroll-cue span{width:1px;height:44px;background:linear-gradient(var(--tide),transparent);display:block;animation:drip 1.8s ease-in-out infinite}
+  @keyframes drip{0%{transform:scaleY(0);transform-origin:top}55%{transform:scaleY(1);transform-origin:top}56%{transform-origin:bottom}100%{transform:scaleY(0);transform-origin:bottom}}
+
+  /* ---------- 패널 공통 ---------- */
+  .panel{width:min(620px,90vw);padding:38px 42px;border-radius:26px;position:relative;
+    background:var(--glass);border:1px solid var(--line);
+    backdrop-filter:blur(18px) saturate(120%);-webkit-backdrop-filter:blur(18px) saturate(120%);
+    box-shadow:0 30px 80px -30px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.06)}
+  .panel.left{margin-left:7vw} .panel.right{margin-left:auto;margin-right:7vw}
+  .panel.center{margin:0 auto;text-align:center;width:min(840px,94vw);padding:44px 46px}
+  .panel.center .eyebrow{justify-content:center}
+  .panel .eyebrow{margin-bottom:16px}
+  .panel .eyebrow::after{content:"";flex:1;height:1px;background:var(--line)}
+  .panel.center .eyebrow::after{display:none}
+  h2{font-size:clamp(1.6rem,3.2vw,2.4rem);font-weight:800;line-height:1.24;letter-spacing:-.035em}
+
+  /* 도식 요소 — 빅넘버 */
+  .big{margin-top:20px;display:flex;align-items:baseline;flex-wrap:wrap;column-gap:12px}
+  .big b{font-size:clamp(3.6rem,7vw,5.4rem);font-weight:800;line-height:1;letter-spacing:-.04em;font-variant-numeric:tabular-nums;
+    background:linear-gradient(115deg,#ff8d7a,#ff4d5a);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .big em{font-size:1.35rem;font-weight:300;color:var(--mut);letter-spacing:.02em}
+  .big small{width:100%;margin-top:10px;font-size:11px;letter-spacing:.22em;color:var(--mut);text-transform:uppercase}
+
+  /* 도식 요소 — 리더 도트 행 */
+  .krows{margin-top:22px;display:flex;flex-direction:column;gap:12px}
+  .krow{display:flex;align-items:baseline;gap:12px;font-size:13px}
+  .krow>span{font-size:10.5px;letter-spacing:.18em;color:var(--mut);text-transform:uppercase;white-space:nowrap}
+  .krow .lead{flex:1;border-bottom:1px dashed rgba(151,193,255,.24);transform:translateY(-3px)}
+  .krow b{font-weight:700;font-size:13.5px;text-align:right;white-space:nowrap}
+  .krow b.dgr{color:var(--danger)}
+
+  .pull{margin-top:24px;padding-left:14px;border-left:2px solid var(--acc,var(--tide));
+    font-size:14.5px;line-height:1.75;font-weight:500;color:rgba(233,242,255,.86)}
+  .pull strong{color:var(--ink);font-weight:700}
+
+  /* 도식 요소 — VS 카드 */
+  .vs{margin-top:26px;display:grid;grid-template-columns:1fr 44px 1fr;align-items:stretch}
+  .vcard{padding:18px 18px 16px;border-radius:16px;border:1px solid var(--line);background:rgba(151,193,255,.04)}
+  .vcard small{display:block;font-size:9.5px;letter-spacing:.26em;color:var(--mut);text-transform:uppercase}
+  .vcard b{display:block;margin-top:8px;font-size:17px;font-weight:800;letter-spacing:-.02em}
+  .vrow{margin-top:9px;font-size:12px;color:var(--mut);line-height:1.5}
+  .vrow strong{color:var(--ink);font-weight:700}
+  .vcard.hot{border-color:rgba(89,224,255,.5);background:rgba(89,224,255,.06);box-shadow:0 0 34px -12px rgba(89,224,255,.4)}
+  .vcard.hot small,.vcard.hot b{color:var(--tide)}
+  .vcard.hot b{text-shadow:0 0 22px rgba(89,224,255,.35)}
+  .vmid{display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:200;color:rgba(151,193,255,.55)}
+
+  /* 도식 요소 — 데이터 플로우 */
+  .flow{margin-top:26px;display:grid;grid-template-columns:1fr 40px 1fr;align-items:stretch;row-gap:6px}
+  .fnode{padding:15px 16px 13px;border-radius:14px;border:1px solid var(--line);background:rgba(151,193,255,.04)}
+  .fnode small{display:block;font-size:9px;letter-spacing:.28em;color:var(--mut)}
+  .fnode b{display:block;margin-top:7px;font-size:14.5px;font-weight:800;letter-spacing:-.01em}
+  .fnode span{display:block;margin-top:6px;font-size:10.5px;line-height:1.6;color:var(--mut)}
+  .fnode.out{border-color:rgba(89,224,255,.5);background:rgba(89,224,255,.06)}
+  .fnode.out b{font-size:22px;font-variant-numeric:tabular-nums;
+    background:linear-gradient(100deg,#7ee9ff,#4d9dff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .fop{display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:200;color:rgba(151,193,255,.5)}
+  .fjoin{grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:10px;
+    font-size:9.5px;letter-spacing:.3em;color:rgba(151,193,255,.55);padding:2px 0}
+  .fjoin::before,.fjoin::after{content:"";width:1px;height:16px;background:rgba(151,193,255,.3)}
+  .fjoin::before{transform:rotate(24deg)} .fjoin::after{transform:rotate(-24deg)}
+
+  /* 도식 요소 — 4단계 바 */
+  .stagebar{margin-top:26px}
+  .sbtrack{position:relative;height:8px;border-radius:99px;
+    background:linear-gradient(90deg,var(--safe),var(--watch) 38%,var(--warn) 66%,var(--danger))}
+  .sbmark{position:absolute;left:69%;top:-5px;width:2px;height:18px;background:#fff;border-radius:2px;
+    box-shadow:0 0 12px rgba(255,255,255,.8)}
+  .sblabels{display:flex;justify-content:space-between;margin-top:9px}
+  .sblabels span{font-size:10.5px;letter-spacing:.2em;font-weight:700}
+  .sblabels span:nth-child(1){color:var(--safe)} .sblabels span:nth-child(2){color:var(--watch)}
+  .sblabels span:nth-child(3){color:var(--warn)} .sblabels span:nth-child(4){color:var(--danger)}
+  .sbnote{margin-top:12px;font-size:11px;color:var(--mut);letter-spacing:.04em}
+  .sbnote b{color:var(--ink);font-weight:700;font-variant-numeric:tabular-nums}
+
+  /* 도식 요소 — 푸시 알림 목업 */
+  .noti{margin-top:20px;padding:16px 18px;border-radius:18px;border:1px solid rgba(151,193,255,.24);
+    background:rgba(14,22,38,.72);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    box-shadow:0 18px 44px -18px rgba(0,0,0,.7)}
+  .nhead{display:flex;align-items:center;gap:8px}
+  .nhead svg{width:13px;height:13px}
+  .nhead b{font-size:10.5px;letter-spacing:.26em;font-weight:800}
+  .nhead time{margin-left:auto;font-size:10px;color:var(--mut)}
+  .nbody{margin-top:10px}
+  .nbody b{font-size:15px;font-weight:800;letter-spacing:-.01em}
+  .nbody b .idx{font-size:21px;color:var(--danger);font-variant-numeric:tabular-nums}
+  .nbody b .of{font-weight:300;color:var(--mut);font-size:12px}
+  .nbody p{margin-top:5px;font-size:12.5px;color:var(--mut);line-height:1.6}
+  .nbody p strong{color:var(--tide);font-weight:700}
+
+  .ghost{position:absolute;top:50%;transform:translateY(-50%);z-index:0;pointer-events:none;user-select:none;
+    font-size:clamp(11rem,26vw,24rem);font-weight:800;line-height:1;color:transparent;
+    -webkit-text-stroke:1px rgba(151,193,255,.11);letter-spacing:-.04em}
+  .space .ghost{right:4vw} .space:nth-of-type(odd) .ghost{right:auto;left:4vw}
+
+  /* ---------- 팀 여정 (인과 화살표) ---------- */
+  .journey{display:flex;justify-content:center;align-items:flex-start;margin:32px 0 6px}
+  .jstep{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:9px;padding:0 4px}
+  .jstep i{width:11px;height:11px;border-radius:50%;background:var(--abyss);border:1.5px solid rgba(151,193,255,.5);display:block;flex:none}
+  .jstep.now i{background:var(--safe);border-color:var(--safe);box-shadow:0 0 14px var(--safe)}
+  .jstep b{font-size:11.5px;font-weight:800;letter-spacing:-.01em;line-height:1.35}
+  .jstep small{font-size:9.5px;color:var(--mut);line-height:1.5;text-align:center}
+  .jq{flex:0 0 58px;position:relative;height:40px;margin-top:0}
+  .jq .arr{position:absolute;left:-8px;right:-8px;top:5px;height:1px;background:rgba(151,193,255,.32);transform-origin:left center;display:block}
+  .jq .arr::after{content:"";position:absolute;right:0;top:-2.5px;
+    border-left:5px solid rgba(151,193,255,.6);border-top:3px solid transparent;border-bottom:3px solid transparent}
+  .jq small{position:absolute;top:13px;left:50%;transform:translateX(-50%);white-space:nowrap;
+    font-size:9px;letter-spacing:.04em;color:rgba(126,196,255,.78);font-weight:600}
+  .statline{display:flex;justify-content:center;gap:26px;margin-top:28px;flex-wrap:wrap}
+  .stat{text-align:center}
+  .stat b{display:block;font-size:20px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .stat small{font-size:10.5px;letter-spacing:.14em;color:var(--mut);text-transform:uppercase}
+  .foot{margin-top:42px;font-size:11px;letter-spacing:.14em;color:rgba(206,226,255,.38)}
+
+  .fallback{display:none;position:fixed;inset:0;z-index:60;place-items:center;background:var(--abyss);text-align:center;padding:24px;line-height:1.8;color:var(--mut)}
+  body.no3d .fallback{display:grid}
+
+  @media (max-width:1100px){ #rail span{display:none} }
+  @media (max-width:980px){
+    .journey{flex-direction:column;align-items:stretch;gap:2px}
+    .jstep{flex-direction:row;align-items:flex-start;text-align:left;gap:12px;padding:6px 0}
+    .jstep b{font-size:12px} .jstep small{text-align:left}
+    .jstep i{margin-top:3px}
+    .jq{flex:none;height:30px;margin-left:5px}
+    .jq .arr{left:0;right:auto;width:1px;height:100%;top:0;transform-origin:top center}
+    .jq .arr::after{right:-2.5px;top:auto;bottom:0;border-left:3px solid transparent;border-right:3px solid transparent;
+      border-top:5px solid rgba(151,193,255,.6);border-bottom:0}
+    .jq small{left:16px;top:8px;transform:none}
+    .panel.center{text-align:left}
+    .panel.center .eyebrow,.panel.center .statline,.panel.center .btn-row{justify-content:flex-start}
+  }
+  @media (max-width:860px){
+    nav{padding:16px 20px} .links>button:not(.btn){display:none}
+    #rail{display:none}
+    .panel.left,.panel.right{margin:0 auto}
+    .stick{padding:0 5vw}
+    .hero-inner{padding:90px 0 130px}
+    .vs{grid-template-columns:1fr;row-gap:8px}
+    .vmid{transform:rotate(90deg);height:28px}
+    .flow{grid-template-columns:1fr;row-gap:8px}
+    .fop{height:24px}
+    #hud{left:14px;bottom:14px;font-size:12px;gap:9px;padding:9px 15px} #hud small{display:none}
+  }
+  @media (max-width:560px){
+    .spec>div{border-left:0;padding:0 18px 0 0}
+  }
+  @media (max-height:760px){
+    .hero-inner{padding-top:84px;padding-bottom:120px}
+    .spec{margin-top:24px} .tag{margin-top:18px} .btn-row{margin-top:26px}
+  }
+  @media (max-height:640px){ .scroll-cue{display:none} }
+  @media (prefers-reduced-motion: reduce){
+    .scroll-cue span,#frost .hint::after{animation:none}
+    #glow{display:none}
+  }
+</style>
+</head>
+<body>
+
+<canvas id="scene"></canvas>
+<div id="glow"></div>
+<div class="vignette"></div>
+<div class="grain"></div>
+
+<div id="frost" aria-hidden="true">
+  <svg viewBox="0 0 24 24"><path fill="#2a6fb0" d="M12 2C8 8 5 11.5 5 15a7 7 0 0 0 14 0c0-3.5-3-7-7-13z"/></svg>
+  <b>FLOODLINE</b>
+  <div class="hint">스크롤해서 김 서린 유리를 닦아내세요</div>
+</div>
+
+<div class="fallback"><div><b style="color:var(--ink);letter-spacing:.2em">FLOODLINE 침수지도</b><br><br>이 브라우저에서는 3D 장면을 표시할 수 없습니다.<br>최신 Chrome / Edge / Safari에서 열어주세요.</div></div>
+
+<nav id="nav">
+  <div class="brand">
+    <svg viewBox="0 0 24 24"><path fill="#59e0ff" d="M12 2C8 8 5 11.5 5 15a7 7 0 0 0 14 0c0-3.5-3-7-7-13z"/></svg>
+    <b>FLOODLINE</b><span>침수지도</span>
+  </div>
+  <div class="links">
+    <button data-goto="s3">작동 원리</button>
+    <button data-goto="s4">경보 체계</button>
+    <button class="btn mini" data-goto="s5">도입 문의</button>
+  </div>
+</nav>
+
+<div id="rail">
+  <button class="dot on" data-goto="s0"><i></i><span>INTRO</span></button>
+  <button class="dot" data-goto="s1"><i></i><span>문제</span></button>
+  <button class="dot" data-goto="s2"><i></i><span>한계</span></button>
+  <button class="dot" data-goto="s3"><i></i><span>엔진</span></button>
+  <button class="dot" data-goto="s4"><i></i><span>경보</span></button>
+  <button class="dot" data-goto="s5"><i></i><span>시작</span></button>
+</div>
+
+<div id="hud">
+  <i class="d"></i><b id="hudStage">안전</b>
+  <span class="sep"></span>
+  <span class="mm">강수 <b id="hudMm">0</b> mm/h</span>
+  <span class="sep"></span>
+  <small>실시간 위험 단계</small>
+</div>
+
+<main id="scroll-root">
+
+  <!-- HERO -->
+  <section class="space" id="s0" data-accent="tide">
+    <div class="stick">
+      <div class="hero-scrim"></div>
+      <div class="hero-inner">
+        <div class="eyebrow rev">Building-level flood intelligence · 침수지도</div>
+        <h1>
+          <span class="ln"><i class="thin">비가 오기 전에,</i></span>
+          <span class="ln"><i><em>우리 집의 위험</em>을</i></span>
+          <span class="ln"><i>먼저 압니다</i></span>
+        </h1>
+        <div class="spec rev">
+          <div><b>0–100</b><small>침수위험지수</small></div>
+          <div><b>8종 + IoT</b><small>공공데이터 · 자체 센서</small></div>
+          <div><b>1시간+</b><small>경보 선행 목표</small></div>
+        </div>
+        <p class="tag rev">행정동이 아니라, <strong>우리 집 단위</strong>의 침수 경보.</p>
+        <div class="btn-row rev">
+          <button class="btn solid" data-goto="s1">스크롤로 시연 보기</button>
+          <button class="btn ghost" data-goto="s3">작동 원리</button>
+        </div>
+      </div>
+      <div class="scroll-cue"><span></span>SCROLL</div>
+    </div>
+  </section>
+
+  <!-- 01 문제: 빅넘버 + 리더 도트 -->
+  <section class="space" id="s1" data-accent="danger" data-panel data-fx="tilt">
+    <div class="ghost">01</div>
+    <div class="stick">
+      <article class="panel left">
+        <div class="eyebrow rev">Problem · 2022. 08. 08</div>
+        <h2><span class="ln"><i>그날, 서울</i></span></h2>
+        <div class="big rev"><b id="bignum">141</b><em>mm/h</em><small>시간당 최대 강수량 · 신림동</small></div>
+        <div class="krows rev">
+          <div class="krow"><span>재난문자</span><i class="lead"></i><b>“서울시 전역” — 광역 1건</b></div>
+          <div class="krow"><span>실제 침수</span><i class="lead"></i><b>골목 · 건물 단위</b></div>
+          <div class="krow"><span>반지하 골든타임</span><i class="lead"></i><b class="dgr">단 몇 분</b></div>
+        </div>
+        <p class="pull rev">필요했던 건 한 문장 — <strong>“이 집이 지금 위험하다.”</strong></p>
+      </article>
+    </div>
+  </section>
+
+  <!-- 02 한계: VS 카드 -->
+  <section class="space" id="s2" data-accent="warn" data-panel>
+    <div class="ghost">02</div>
+    <div class="stick">
+      <article class="panel right">
+        <div class="eyebrow rev">Gap · 해상도</div>
+        <h2>
+          <span class="ln"><i>예보는 동 단위,</i></span>
+          <span class="ln"><i>침수는 건물 단위</i></span>
+        </h2>
+        <div class="vs rev">
+          <div class="vcard">
+            <small>지금까지</small>
+            <b>행정동 예보</b>
+            <div class="vrow">468개 동 · <strong>평균 1값</strong></div>
+            <div class="vrow">같은 동 = 같은 경보</div>
+          </div>
+          <div class="vmid">→</div>
+          <div class="vcard hot">
+            <small>Floodline</small>
+            <b>건물 블록</b>
+            <div class="vrow">블록마다 <strong>개별 지수</strong></div>
+            <div class="vrow">우리 집만의 경보</div>
+          </div>
+        </div>
+        <p class="pull rev">관악구 반지하 약 <strong>16,000가구</strong> — 평균이 아닌, 각자의 위험이 필요합니다.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- 03 엔진: 데이터 플로우 -->
+  <section class="space" id="s3" data-accent="tide" data-panel>
+    <div class="ghost">03</div>
+    <div class="stick">
+      <article class="panel left">
+        <div class="eyebrow rev">Engine · 산식</div>
+        <h2>
+          <span class="ln"><i>들어가는 건 아홉 갈래,</i></span>
+          <span class="ln"><i>나오는 건 숫자 하나</i></span>
+        </h2>
+        <div class="flow rev">
+          <div class="fnode"><small>INPUT</small><b>공공데이터 8종</b><span>DEM · 우수관거 · 불투수면적 · 침수흔적 · 건축물대장 · 분단위 강우…</span></div>
+          <div class="fop">＋</div>
+          <div class="fnode"><small>SENSOR</small><b>스마트 빗물받이</b><span>적체 무게 실시간 측정 · 캡스톤 대상 시제품</span></div>
+          <div class="fjoin">융합</div>
+          <div class="fnode"><small>ENGINE</small><b>위험 엔진</b><span>다중회귀 모델 + 실시간 적층</span></div>
+          <div class="fop">→</div>
+          <div class="fnode out"><small>OUTPUT</small><b>0–100</b><span>건물 블록별 침수위험지수</span></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- 04 경보: 단계 바 + 푸시 알림 목업 -->
+  <section class="space" id="s4" data-accent="danger" data-panel>
+    <div class="ghost">04</div>
+    <div class="stick">
+      <article class="panel right">
+        <div class="eyebrow rev">Alert · 골든타임</div>
+        <h2>
+          <span class="ln"><i>침수 1시간 전,</i></span>
+          <span class="ln"><i>알림이 먼저 움직입니다</i></span>
+        </h2>
+        <div class="stagebar rev">
+          <div class="sbtrack"><i class="sbmark"></i></div>
+          <div class="sblabels"><span>안전</span><span>주의</span><span>경계</span><span>심각</span></div>
+          <div class="sbnote">│ <b>95mm/h</b> — 서울시 방재성능기준, 자동 경보 임계</div>
+        </div>
+        <div class="noti rev">
+          <div class="nhead">
+            <svg viewBox="0 0 24 24"><path fill="#59e0ff" d="M12 2C8 8 5 11.5 5 15a7 7 0 0 0 14 0c0-3.5-3-7-7-13z"/></svg>
+            <b>FLOODLINE</b><time>지금</time>
+          </div>
+          <div class="nbody">
+            <b>위험지수 <span class="idx">87</span><span class="of">/100</span> · 경계 단계</b>
+            <p>가장 가까운 대피소 <strong>도보 8분</strong> — 최적 경로 안내를 시작합니다.</p>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- 05 시작: 인과 화살표 여정 -->
+  <section class="space" id="s5" data-accent="safe" data-panel>
+    <div class="ghost">05</div>
+    <div class="stick">
+      <article class="panel center">
+        <div class="eyebrow rev">Start · 침착단</div>
+        <h2>
+          <span class="ln"><i>관악구 신림동에서</i></span>
+          <span class="ln"><i>시작합니다</i></span>
+        </h2>
+        <p class="pull rev" style="text-align:left;display:inline-block">하나의 질문이 다음 단계를 만들었습니다 — <strong>한 문제를 계속 파 온 팀.</strong></p>
+
+        <div class="journey rev">
+          <div class="jstep"><i></i><b>지하차도 대피 설계</b><small>디자인권 출원<br>교내 창업대회 우수상</small></div>
+          <div class="jq"><i class="arr"></i><small>현장 데이터가 없다</small></div>
+          <div class="jstep"><i></i><b>스마트 빗물받이</b><small>적체 무게 실시간 측정<br>토목학회 캡스톤 대상</small></div>
+          <div class="jq"><i class="arr"></i><small>어디에 설치하지?</small></div>
+          <div class="jstep"><i></i><b>침수지도 + 대피경로</b><small>반지하 위험 웹앱<br>프로토타입</small></div>
+          <div class="jq"><i class="arr"></i><small>판단의 근거는?</small></div>
+          <div class="jstep"><i></i><b>침수위험 평가 논문</b><small>QGIS · 다중회귀<br>서울 468개 동</small></div>
+          <div class="jq"><i class="arr"></i><small>도시 스케일 검증</small></div>
+          <div class="jstep"><i></i><b>K-MaaS 트래킹</b><small>포트홀·침체 실시간 관측<br>서울시 · 동작구 후원</small></div>
+          <div class="jq"><i class="arr"></i><small>이제, 집 단위로</small></div>
+          <div class="jstep now"><i></i><b>FLOODLINE</b><small>건물 단위 침수 경보<br>지금, 신림동</small></div>
+        </div>
+
+        <div class="statline rev">
+          <div class="stat"><b>0–100</b><small>침수위험지수</small></div>
+          <div class="stat"><b>95mm/h</b><small>경보 임계 기준</small></div>
+          <div class="stat"><b>1시간+</b><small>알림 선행 목표</small></div>
+        </div>
+
+        <div class="btn-row rev" style="justify-content:center">
+          <a class="btn solid" href="https://pzma-dex.github.io/floodline/" target="_blank" rel="noopener">라이브 프로토타입 보기</a>
+          <button class="btn ghost" data-goto="s0">도입·협업 문의</button>
+        </div>
+        <div class="foot rev">© 2026 FLOODLINE · TEAM 침착단 — 건물 단위 실시간 침수위험지도</div>
+      </article>
+    </div>
+  </section>
+
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+<script>
+//__JS_START__
+(function(){
+"use strict";
+if(!window.THREE || !window.gsap){ document.body.classList.add('no3d'); return; }
+gsap.registerPlugin(ScrollTrigger);
+
+var isMobile = window.innerWidth < 760;
+var RM = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+var lerp = function(a,b,t){ return a+(b-a)*t; };
+var clamp = function(v,a,b){ return Math.max(a,Math.min(b,v)); };
+
+/* ---------------- 위험 4단계 ---------------- */
+var STAGES = [
+  {name:'안전', css:'#3ec97e', col:new THREE.Color(0x3ec97e), max:15},
+  {name:'주의', css:'#ffd166', col:new THREE.Color(0xffd166), max:50},
+  {name:'경계', css:'#ff8a3d', col:new THREE.Color(0xff8a3d), max:95},
+  {name:'심각', css:'#ff4d5a', col:new THREE.Color(0xff4d5a), max:1e9}
+];
+function stageOf(mm){ for(var i=0;i<STAGES.length;i++){ if(mm<STAGES[i].max) return i; } return 3; }
+
+/* ---------------- 렌더러 / 씬 ---------------- */
+var canvas = document.getElementById('scene');
+var renderer;
+try{ renderer = new THREE.WebGLRenderer({canvas:canvas, antialias:true, alpha:true}); }
+catch(e){ document.body.classList.add('no3d'); return; }
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, isMobile?1.6:2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.localClippingEnabled = true;
+var shadowOK = !isMobile;
+renderer.shadowMap.enabled = shadowOK;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+var scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x24384f, 0.026);
+var camera = new THREE.PerspectiveCamera(42, window.innerWidth/window.innerHeight, 0.06, 80);
+
+/* ---------------- 하늘 돔 (낮→폭풍→밤→황혼) ---------------- */
+var skyMat = new THREE.ShaderMaterial({
+  side:THREE.BackSide, depthWrite:false,
+  uniforms:{ uTop:{value:new THREE.Color(0x7db9ea)}, uBot:{value:new THREE.Color(0xe8f4ff)} },
+  vertexShader:'varying vec3 vP;void main(){vP=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:[
+    'uniform vec3 uTop; uniform vec3 uBot; varying vec3 vP;',
+    'void main(){',
+    '  float h = normalize(vP).y*0.5+0.5;',
+    '  vec3 c = mix(uBot, uTop, smoothstep(0.35,1.0,h));',
+    '  c = mix(vec3(0.028,0.05,0.09), c, smoothstep(0.10,0.5,h));',
+    '  gl_FragColor = vec4(c,1.0);',
+    '}'
+  ].join('\n')
+});
+var sky = new THREE.Mesh(new THREE.SphereGeometry(30,24,16), skyMat);
+sky.renderOrder = -1; scene.add(sky);
+
+var SKY_TOP=[0x7db9ea,0x24486e,0x0d1830,0x35608c].map(function(c){return new THREE.Color(c);});
+var SKY_BOT=[0xe8f4ff,0x4a6f96,0x16233c,0xf0a76a].map(function(c){return new THREE.Color(c);});
+var FOGC  =[0x2a4258,0x101c2e,0x070c16,0x1e2b42].map(function(c){return new THREE.Color(c);});
+var KEYC  =[0xfff3da,0xaebfd8,0x8fa5cc,0xffc48f].map(function(c){return new THREE.Color(c);});
+var KEYI  =[1.5,0.95,0.8,1.15], HEMI=[0.75,0.5,0.42,0.6], EXPO=[1.1,1.0,0.95,1.08];
+var tmpA=new THREE.Color(), tmpB=new THREE.Color();
+function segC(arr,t,out){ var i=Math.floor(clamp(t,0,2.999)), f=t-i; out.copy(arr[i]).lerp(arr[i+1],f); return out; }
+function segN(arr,t){ var i=Math.floor(clamp(t,0,2.999)), f=t-i; return lerp(arr[i],arr[i+1],f); }
+
+/* 환경맵 */
+(function(){
+  var es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.SphereGeometry(20,16,12), new THREE.ShaderMaterial({
+    side:THREE.BackSide,
+    vertexShader:'varying vec3 vP;void main(){vP=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader:'varying vec3 vP;void main(){float h=normalize(vP).y*.5+.5;vec3 c=mix(vec3(.06,.09,.14),vec3(.55,.7,.9),pow(h,1.3));gl_FragColor=vec4(c,1.);}'
+  })));
+  function bar(c,x,y,z,w,h){
+    var m=new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial({color:c}));
+    m.position.set(x,y,z); m.lookAt(0,0,0); es.add(m);
+  }
+  bar(0xcfeeff,-6,5,-4,6,2.2); bar(0xffe3b4,6,3,3,3,1.2); bar(0xffffff,0,8,0,4,4);
+  var pm = new THREE.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(es, 0.06).texture;
+  pm.dispose();
+})();
+
+/* 조명 */
+var hemi = new THREE.HemisphereLight(0xdfeeff, 0x33465e, 0.75); scene.add(hemi);
+var key = new THREE.DirectionalLight(0xfff3da, 1.5);
+key.position.set(4.5,7,3.5);
+if(shadowOK){
+  key.castShadow=true; key.shadow.mapSize.set(1024,1024);
+  key.shadow.camera.left=-4.5; key.shadow.camera.right=4.5;
+  key.shadow.camera.top=4.5; key.shadow.camera.bottom=-4.5;
+  key.shadow.camera.near=1; key.shadow.camera.far=20; key.shadow.bias=-0.0015;
+}
+scene.add(key);
+var rimL = new THREE.PointLight(0x59e0ff, 0.7, 22); rimL.position.set(-5,2,-4); scene.add(rimL);
+
+/* ---------------- 유리볼 ---------------- */
+var R=2.2, OPEN=0.62, Rin=2.12;
+var glassMat = new THREE.MeshPhysicalMaterial({color:0xdcedff, metalness:0, roughness:0.06, transparent:true, opacity:0.13,
+  side:THREE.DoubleSide, envMapIntensity:1.5, clearcoat:1, clearcoatRoughness:0.08, depthWrite:false});
+var glass = new THREE.Mesh(new THREE.SphereGeometry(R,64,40,0,Math.PI*2,OPEN,Math.PI-OPEN), glassMat);
+glass.renderOrder=8; scene.add(glass);
+
+var fresMat = new THREE.ShaderMaterial({transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
+  uniforms:{uC:{value:new THREE.Color(0x9fdcff)}, uO:{value:1}},
+  vertexShader:'varying vec3 vN;varying vec3 vV;void main(){vN=normalize(normalMatrix*normal);vec4 mv=modelViewMatrix*vec4(position,1.);vV=normalize(-mv.xyz);gl_Position=projectionMatrix*mv;}',
+  fragmentShader:'uniform vec3 uC;uniform float uO;varying vec3 vN;varying vec3 vV;void main(){float f=pow(1.-abs(dot(normalize(vN),normalize(vV))),3.2);gl_FragColor=vec4(uC,f*.45*uO);}'
+});
+var fres = new THREE.Mesh(new THREE.SphereGeometry(R+0.015,64,40,0,Math.PI*2,OPEN,Math.PI-OPEN), fresMat);
+fres.renderOrder=9; scene.add(fres);
+
+var rimT = new THREE.Mesh(new THREE.TorusGeometry(R*Math.sin(OPEN),0.035,12,90),
+  new THREE.MeshStandardMaterial({color:0xaebfd0, metalness:0.9, roughness:0.28}));
+rimT.rotation.x=Math.PI/2; rimT.position.y=R*Math.cos(OPEN); scene.add(rimT);
+
+var ped = new THREE.Mesh(new THREE.CylinderGeometry(1.45,1.7,0.55,48),
+  new THREE.MeshStandardMaterial({color:0x18202f, metalness:0.35, roughness:0.55}));
+ped.position.y=-2.43; ped.receiveShadow=shadowOK; scene.add(ped);
+
+var riskRing = new THREE.Mesh(new THREE.TorusGeometry(1.56,0.022,10,80),
+  new THREE.MeshStandardMaterial({color:0x3ec97e, emissive:0x3ec97e, emissiveIntensity:1.4, metalness:0.2, roughness:0.4}));
+riskRing.rotation.x=Math.PI/2; riskRing.position.y=-2.18; scene.add(riskRing);
+
+var floorSh = new THREE.Mesh(new THREE.CircleGeometry(9,40), new THREE.ShadowMaterial({opacity:0.28}));
+floorSh.rotation.x=-Math.PI/2; floorSh.position.y=-2.72; floorSh.receiveShadow=shadowOK; scene.add(floorSh);
+
+/* ---------------- 볼 내부: 토양 + 잔디 ---------------- */
+var GY=-1.04;
+var soilClip = new THREE.Plane(new THREE.Vector3(0,-1,0), -1.05);
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(2.11,48,32),
+  new THREE.MeshStandardMaterial({color:0x8a6a4e, roughness:0.95, side:THREE.DoubleSide, clippingPlanes:[soilClip]})));
+var grassR = Math.sqrt(Rin*Rin - GY*GY) - 0.02;
+var grass = new THREE.Mesh(new THREE.CircleGeometry(grassR,64),
+  new THREE.MeshStandardMaterial({color:0x5d9f68, roughness:0.95}));
+grass.rotation.x=-Math.PI/2; grass.position.y=GY+0.001; grass.receiveShadow=shadowOK; scene.add(grass);
+
+/* ---------------- 클레이풍 지오메트리 ---------------- */
+function roundedBox(w,h,d,r,seg){
+  seg = seg||3;
+  var g=new THREE.BoxGeometry(w,h,d,seg,seg,seg);
+  var p=g.attributes.position;
+  var hw=Math.max(0.0001,w/2-r), hh=Math.max(0.0001,h/2-r), hd=Math.max(0.0001,d/2-r);
+  var v=new THREE.Vector3();
+  for(var i=0;i<p.count;i++){
+    v.set(p.getX(i),p.getY(i),p.getZ(i));
+    var cx=clamp(v.x,-hw,hw), cy=clamp(v.y,-hh,hh), cz=clamp(v.z,-hd,hd);
+    var nx=v.x-cx, ny=v.y-cy, nz=v.z-cz;
+    var l=Math.sqrt(nx*nx+ny*ny+nz*nz);
+    if(l>0){ var s=r/l; nx*=s; ny*=s; nz*=s; }
+    p.setXYZ(i, cx+nx, cy+ny, cz+nz);
+  }
+  g.computeVertexNormals(); return g;
+}
+function gable(w,h,d){
+  var g=new THREE.BoxGeometry(w,h,d,1,1,1);
+  var p=g.attributes.position;
+  for(var i=0;i<p.count;i++){ if(p.getY(i)>0) p.setZ(i,0); }
+  g.computeVertexNormals(); return g;
+}
+
+/* ---------------- 재질 ---------------- */
+var M = {
+  wall: new THREE.MeshStandardMaterial({color:0xf5efe4, roughness:0.72, transparent:true}),
+  roof: new THREE.MeshStandardMaterial({color:0x4b7fe0, roughness:0.6, transparent:true}),
+  navyC:new THREE.MeshStandardMaterial({color:0x3a5db0, roughness:0.6, transparent:true}),
+  trim: new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.55, transparent:true}),
+  doorB:new THREE.MeshStandardMaterial({color:0x3f6cc9, roughness:0.5, transparent:true}),
+  winGlow:new THREE.MeshStandardMaterial({color:0x1a2233, emissive:0xffc06a, emissiveIntensity:0, roughness:0.3, transparent:true}),
+  stone:new THREE.MeshStandardMaterial({color:0xd8d3c8, roughness:0.9}),
+  wood: new THREE.MeshStandardMaterial({color:0x9a6f4b, roughness:0.85}),
+  leaf: new THREE.MeshStandardMaterial({color:0x5fae63, roughness:0.9}),
+  trunk:new THREE.MeshStandardMaterial({color:0x6b4e36, roughness:0.9}),
+  bush: new THREE.MeshStandardMaterial({color:0x66b96a, roughness:0.9}),
+  navyY:new THREE.MeshStandardMaterial({color:0x2e4470, roughness:0.6}),
+  lamp: new THREE.MeshStandardMaterial({color:0xffe9c8, emissive:0xffd9a0, emissiveIntensity:1.6}),
+  drop: new THREE.MeshPhysicalMaterial({color:0x4aa8ff, roughness:0.12, clearcoat:1, clearcoatRoughness:0.1, emissive:0x1e6fae, emissiveIntensity:0.25})
+};
+var FADES=[M.wall,M.roof,M.navyC,M.trim,M.doorB];
+
+var houseG = new THREE.Group(); scene.add(houseG);
+var yardG  = new THREE.Group(); scene.add(yardG);
+var pieces = [];
+
+function mesh(parent,geo,mat,x,y,z,ry){
+  var m=new THREE.Mesh(geo,mat); m.position.set(x,y,z); if(ry) m.rotation.y=ry;
+  m.castShadow=shadowOK; m.receiveShadow=shadowOK; parent.add(m); return m;
+}
+function piece(parent,geo,mat,x,y,z,ry){ var m=mesh(parent,geo,mat,x,y,z,ry); pieces.push(m); return m; }
+function grp(parent,x,y,z){ var g=new THREE.Group(); g.position.set(x,y,z); parent.add(g); pieces.push(g); return g; }
+
+/* ----- 마당 ----- */
+piece(yardG, roundedBox(1.5,0.08,1.15,0.03), M.stone, 0, GY+0.04, 0);
+piece(yardG, roundedBox(0.3,0.02,0.62,0.01), M.stone, 0.25, GY+0.012, 1.06);
+piece(yardG, roundedBox(0.3,0.05,0.18,0.02), M.stone, 0.25, GY+0.066, 0.66);
+
+var fence = grp(yardG, -0.83, 0, 0.52);
+for(var fi=0; fi<5; fi++) mesh(fence, roundedBox(0.045,0.2,0.045,0.012), M.wood, -0.22+fi*0.11, GY+0.10, 0);
+mesh(fence, new THREE.BoxGeometry(0.5,0.03,0.028), M.wood, 0, GY+0.155, 0);
+mesh(fence, new THREE.BoxGeometry(0.5,0.03,0.028), M.wood, 0, GY+0.075, 0);
+
+function bush(x,z,s){ var b=piece(yardG,new THREE.SphereGeometry(s,14,10),M.bush,x,GY+s*0.62,z); b.scale.y=0.72; return b; }
+bush(0.68,0.55,0.14); bush(-0.32,0.72,0.11); bush(0.95,-0.1,0.13);
+
+var tree = grp(yardG,-0.85,0,-0.55);
+mesh(tree, new THREE.CylinderGeometry(0.04,0.055,0.26,10), M.trunk, 0, GY+0.13, 0);
+mesh(tree, new THREE.SphereGeometry(0.26,16,12), M.leaf, 0, GY+0.5, 0);
+mesh(tree, new THREE.SphereGeometry(0.17,14,10), M.leaf, 0.17, GY+0.42, 0.1);
+
+var lampG = grp(yardG, 0.66, 0, 0.98);
+mesh(lampG, new THREE.CylinderGeometry(0.014,0.014,0.34,8), M.navyY, 0, GY+0.17, 0);
+mesh(lampG, new THREE.SphereGeometry(0.032,10,8), M.lamp, 0, GY+0.36, 0);
+var LAMP_Y = GY+0.36;
+
+piece(yardG, roundedBox(0.16,0.02,0.10,0.005), M.navyY, -0.55, GY+0.012, 0.85);
+
+function droplet(x,y,z,s,ph){
+  var h=grp(scene,x,y,z);
+  var d=mesh(h,new THREE.SphereGeometry(s,14,12),M.drop,0,0,0);
+  d.scale.y=1.25; d.userData.ph=ph; return d;
+}
+var drops=[droplet(1.35,-0.1,0.4,0.07,0), droplet(-1.3,0.35,-0.6,0.055,2.1), droplet(0.9,0.75,-1.0,0.05,4.2)];
+
+/* ----- 주택 (클레이 하우스) ----- */
+var body = piece(houseG, roundedBox(1.3,0.72,0.95,0.05,4), M.wall, 0, -0.60, 0);
+var roofM = piece(houseG, gable(1.55,0.5,1.25), M.roof, 0, 0.01, 0);
+var roofF = piece(houseG, gable(0.55,0.34,0.6), M.roof, -0.30, -0.02, 0.42); roofF.rotation.y=Math.PI/2;
+piece(houseG, gable(0.36,0.13,0.32), M.roof, 0.25, -0.55, 0.58);
+
+var chim = grp(houseG, 0.34, 0, -0.15);
+mesh(chim, roundedBox(0.15,0.36,0.15,0.02), M.navyC, 0, 0.24, 0);
+mesh(chim, roundedBox(0.2,0.05,0.2,0.012), M.wall, 0, 0.445, 0);
+
+var doorG = grp(houseG, 0.25, 0, 0);
+mesh(doorG, roundedBox(0.26,0.4,0.03,0.012), M.trim, 0, -0.79, 0.478);
+mesh(doorG, roundedBox(0.19,0.34,0.035,0.02), M.doorB, 0, -0.795, 0.49);
+mesh(doorG, new THREE.SphereGeometry(0.013,8,6), M.trim, 0.062, -0.80, 0.512);
+
+function frontWin(x){
+  var w=grp(houseG,x,0,0);
+  mesh(w, roundedBox(0.3,0.27,0.03,0.012), M.trim, 0, -0.62, 0.478);
+  mesh(w, new THREE.BoxGeometry(0.23,0.2,0.02), M.winGlow, 0, -0.62, 0.487);
+  mesh(w, new THREE.BoxGeometry(0.016,0.2,0.024), M.trim, 0, -0.62, 0.49);
+  mesh(w, new THREE.BoxGeometry(0.23,0.016,0.024), M.trim, 0, -0.62, 0.49);
+  return w;
+}
+frontWin(-0.36); frontWin(-0.02);
+
+var sideW = grp(houseG, 0, 0, 0);
+mesh(sideW, roundedBox(0.03,0.27,0.3,0.012), M.trim, 0.653, -0.62, -0.05);
+mesh(sideW, new THREE.BoxGeometry(0.02,0.2,0.23), M.winGlow, 0.662, -0.62, -0.05);
+
+var attic = grp(houseG, -0.30, 0, 0);
+mesh(attic, new THREE.TorusGeometry(0.055,0.013,10,26), M.trim, 0, 0.02, 0.70);
+var ap=mesh(attic, new THREE.CylinderGeometry(0.05,0.05,0.015,20), M.winGlow, 0, 0.02, 0.695);
+ap.rotation.x=Math.PI/2;
+
+/* ----- 실내 (컷어웨이 거실) ----- */
+var innerWall = new THREE.MeshStandardMaterial({color:0x413d47, roughness:0.9, side:THREE.BackSide});
+var IM = {
+  floor:new THREE.MeshStandardMaterial({color:0x8a6242, roughness:0.8}),
+  rug:  new THREE.MeshStandardMaterial({color:0xcfc6b2, roughness:0.95}),
+  sofa: new THREE.MeshStandardMaterial({color:0x6f7683, roughness:0.85}),
+  dark: new THREE.MeshStandardMaterial({color:0x2b2f38, roughness:0.6}),
+  sconce:new THREE.MeshStandardMaterial({color:0xffe2ad, emissive:0xffb45e, emissiveIntensity:1.5}),
+  phone:new THREE.MeshStandardMaterial({color:0x161a22, roughness:0.4}),
+  scr:  new THREE.MeshStandardMaterial({color:0x0a1a24, emissive:0x59e0ff, emissiveIntensity:0.25})
+};
+var interiorG = new THREE.Group(); interiorG.visible=false; houseG.add(interiorG);
+function imesh(geo,mat,x,y,z,ry){ var m=new THREE.Mesh(geo,mat); m.position.set(x,y,z); if(ry)m.rotation.y=ry; interiorG.add(m); return m; }
+imesh(new THREE.BoxGeometry(1.22,0.64,0.87), innerWall, 0,-0.60,0);
+imesh(new THREE.BoxGeometry(1.18,0.025,0.83), IM.floor, 0,-0.925,0);
+imesh(new THREE.CylinderGeometry(0.3,0.3,0.012,24), IM.rug, 0.02,-0.905,0.06);
+imesh(new THREE.BoxGeometry(0.5,0.1,0.2),  IM.sofa, -0.12,-0.86,-0.27);
+imesh(new THREE.BoxGeometry(0.5,0.16,0.05),IM.sofa, -0.12,-0.80,-0.36);
+imesh(new THREE.BoxGeometry(0.06,0.14,0.2),IM.sofa, -0.40,-0.83,-0.27);
+imesh(new THREE.BoxGeometry(0.06,0.14,0.2),IM.sofa,  0.16,-0.83,-0.27);
+imesh(new THREE.BoxGeometry(0.28,0.02,0.15),IM.dark, 0.02,-0.825,0.06);
+imesh(new THREE.BoxGeometry(0.06,0.07,0.06),IM.dark, 0.02,-0.87,0.06);
+imesh(new THREE.BoxGeometry(0.07,0.05,0.02),IM.sconce,-0.3,-0.55,-0.425);
+imesh(new THREE.BoxGeometry(0.07,0.05,0.02),IM.sconce, 0.18,-0.55,-0.425);
+imesh(new THREE.BoxGeometry(0.075,0.01,0.15),IM.phone,0.05,-0.812,0.05,0.4);
+imesh(new THREE.BoxGeometry(0.065,0.004,0.135),IM.scr,0.05,-0.805,0.05,0.4);
+var phoneRingMat=new THREE.MeshBasicMaterial({color:0x59e0ff,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+var phoneRing=new THREE.Mesh(new THREE.TorusGeometry(0.05,0.004,8,30), phoneRingMat);
+phoneRing.rotation.x=Math.PI/2; phoneRing.position.set(0.05,-0.78,0.05); interiorG.add(phoneRing);
+var roomL = new THREE.PointLight(0xffbf86, 0, 1.7); roomL.position.set(0,-0.5,0.05); interiorG.add(roomL);
+
+/* 엔진 스캔 와이어프레임 */
+var edgeMat = new THREE.LineBasicMaterial({color:0x59e0ff, transparent:true, opacity:0, blending:THREE.AdditiveBlending, depthWrite:false});
+[body,roofM,roofF].forEach(function(m){
+  var e=new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry,25), edgeMat);
+  e.position.copy(m.position); e.rotation.copy(m.rotation); e.scale.setScalar(1.004); e.renderOrder=6; houseG.add(e);
+});
+
+/* 빗물받이 감지 핑 */
+var pingMat=new THREE.MeshBasicMaterial({color:0x59e0ff,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+var ping=new THREE.Mesh(new THREE.TorusGeometry(0.12,0.007,8,40), pingMat);
+ping.rotation.x=Math.PI/2; ping.position.set(-0.55,GY+0.03,0.85); ping.renderOrder=6; scene.add(ping);
+
+/* 레이더 스캔 링 */
+var scanMat=new THREE.MeshBasicMaterial({color:0x59e0ff,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+var scan=new THREE.Mesh(new THREE.TorusGeometry(1,0.012,8,90), scanMat);
+scan.rotation.x=Math.PI/2; scan.position.y=-2.05; scan.renderOrder=7; scene.add(scan);
+
+/* ---------------- 물 ---------------- */
+var waterClip = new THREE.Plane(new THREE.Vector3(0,-1,0), -2.3);
+var waterVol = new THREE.Mesh(new THREE.SphereGeometry(Rin,48,32),
+  new THREE.MeshPhysicalMaterial({color:0x1c6f9e, transparent:true, opacity:0.5, roughness:0.18, metalness:0,
+    clippingPlanes:[waterClip], side:THREE.DoubleSide, depthWrite:false, envMapIntensity:0.7}));
+waterVol.renderOrder=4; scene.add(waterVol);
+
+var surfMat = new THREE.ShaderMaterial({
+  transparent:true, depthWrite:false,
+  uniforms:{ uT:{value:0}, uAmp:{value:0.55},
+    uDeep:{value:new THREE.Color(0x1b6f9c)}, uShallow:{value:new THREE.Color(0x57c8e8)} },
+  vertexShader:[
+    'uniform float uT; uniform float uAmp;',
+    'varying float vW; varying vec2 vP;',
+    'void main(){',
+    '  vec3 p = position;',
+    '  float w = sin(p.x*7.0 + uT*1.9)*0.5 + sin(p.y*9.0 - uT*1.4)*0.32 + sin((p.x+p.y)*5.0 + uT*0.8)*0.3;',
+    '  p.z += w * 0.05 * uAmp;',
+    '  vW = w; vP = position.xy;',
+    '  gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.0);',
+    '}'
+  ].join('\n'),
+  fragmentShader:[
+    'uniform vec3 uDeep; uniform vec3 uShallow;',
+    'varying float vW; varying vec2 vP;',
+    'void main(){',
+    '  float r = length(vP);',
+    '  vec3 col = mix(uDeep, uShallow, clamp(0.5 + 0.5*vW, 0.0, 1.0));',
+    '  float foam = smoothstep(0.90, 0.995, r);',
+    '  col = mix(col, vec3(0.82,0.93,1.0), foam*0.55);',
+    '  gl_FragColor = vec4(col, 0.88);',
+    '}'
+  ].join('\n')
+});
+var surf = new THREE.Mesh(new THREE.CircleGeometry(1,90), surfMat);
+surf.rotation.x=-Math.PI/2; surf.renderOrder=5; surf.visible=false; scene.add(surf);
+
+var DEEPS=[0x1b6f9c,0x1e6a92,0x2a5f76,0x3a5a5e].map(function(c){return new THREE.Color(c);});
+var SHALS=[0x57c8e8,0x5cc0dd,0x63aac2,0x6f9aa6].map(function(c){return new THREE.Color(c);});
+var VOLS =[0x1c6f9e,0x1e6a92,0x2b5e74,0x39565c].map(function(c){return new THREE.Color(c);});
+
+/* ---------------- 비 ---------------- */
+var RN = (RM||isMobile)?320:720;
+var rpos = new Float32Array(RN*3), rsp = new Float32Array(RN);
+function seed(i, top){
+  var a=Math.random()*Math.PI*2, rr=Math.random()*6.5;
+  rpos[i*3]=Math.cos(a)*rr;
+  rpos[i*3+1]= top ? 3+Math.random()*6 : -2.5+Math.random()*10;
+  rpos[i*3+2]=Math.sin(a)*rr;
+  rsp[i]=0.8+Math.random()*0.9;
+}
+for(var i=0;i<RN;i++) seed(i,false);
+var rainGeo=new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rpos,3));
+var rainMat=new THREE.PointsMaterial({color:0xa9c6e6, size:0.05, transparent:true, opacity:0, depthWrite:false});
+var rain=new THREE.Points(rainGeo, rainMat); rain.renderOrder=7; scene.add(rain);
+
+/* ---------------- 상태 & 마스터 타임라인 ---------------- */
+var A = {mm:0, amp:0.55, rainO:0, level:-2.3, floatT:0, edges:0, ping:0, scan:0, alert:0, win:0, sky:0, mix:0, inT:0};
+var C = {theta:-0.55, radius:6.2, h:0.55, lookY:-0.55};
+var I = {x:-1.4, y:-0.15, z:4.4, lx:0, ly:-0.6, lz:0};
+var F = {fov:42};
+
+pieces.forEach(function(m){ m.userData.fy=m.position.y; m.scale.setScalar(0.001); m.position.y=m.userData.fy-0.5; });
+
+var tl = gsap.timeline({
+  defaults:{ease:'sine.inOut'},
+  scrollTrigger:{trigger:'#scroll-root', start:'top top', end:'bottom bottom', scrub:1.15}
+});
+
+/* 조립 */
+pieces.forEach(function(m,idx){
+  var t0 = 0.2 + idx*0.09;
+  tl.to(m.position, {y:m.userData.fy, duration:0.55, ease:'back.out(1.7)'}, t0);
+  tl.to(m.scale,    {x:1,y:1,z:1,     duration:0.50, ease:'back.out(2.1)'}, t0);
+});
+tl.to(A, {win:1, duration:0.5}, 2.05);
+
+/* 폭풍 시작 */
+tl.to(A, {mm:6, duration:0.8}, 1.6);
+tl.to(A, {rainO:0.9, duration:0.6}, 2.35);
+tl.to(A, {mm:30, duration:0.7}, 2.45);
+tl.to(A, {amp:1.25, duration:1.0}, 2.55);
+tl.to(A, {sky:1, duration:1.2}, 2.4);
+
+/* 수위 상승 1 */
+tl.to(A, {level:-0.62, duration:1.5}, 3.4);
+tl.to(A, {mm:74, duration:1.4}, 3.5);
+
+/* 엔진 감지 */
+tl.to(A, {level:-0.34, duration:0.9}, 5.2);
+tl.to(A, {ping:1, duration:0.4}, 5.3);
+tl.to(A, {edges:1, duration:0.6}, 5.35);
+tl.to(A, {mm:88, duration:0.8}, 5.5);
+tl.to(A, {sky:1.55, duration:0.7}, 5.3);
+
+/* 만수 + 부유 */
+tl.to(A, {mm:141, duration:0.5}, 6.7);
+tl.to(A, {edges:0, duration:0.5}, 6.7);
+tl.to(A, {alert:1, duration:0.5}, 6.75);
+tl.to(A, {sky:2, duration:0.45}, 6.65);
+tl.to(A, {level:0.92, duration:0.9, ease:'power1.inOut'}, 6.85);
+tl.to(A, {floatT:1, duration:0.75, ease:'power2.out'}, 7.1);
+
+/* 종결 — 배수·황혼·실내 진입 */
+tl.to(A, {rainO:0, duration:0.9}, 8.55);
+tl.to(A, {alert:0, duration:0.7}, 8.55);
+tl.to(A, {sky:3, duration:1.1}, 8.55);
+tl.to(A, {mm:12, duration:1.1}, 8.6);
+tl.to(A, {level:-1.35, duration:1.2}, 8.7);
+tl.to(A, {amp:0.45, duration:1.0}, 8.75);
+tl.to(A, {scan:1, duration:0.6}, 8.8);
+tl.to(A, {floatT:0, duration:0.95}, 8.85);
+tl.to(A, {ping:0, duration:0.6}, 9.1);
+tl.to(A, {mix:1, duration:0.5}, 8.75);
+tl.to(A, {inT:1, duration:0.85, ease:'sine.inOut'}, 9.05);
+tl.to(I, {x:0.1,  y:-0.42, z:2.0,  duration:0.55}, 8.95);
+tl.to(I, {x:0.03, y:-0.60, z:0.62, duration:0.45}, 9.45);
+tl.to(I, {x:0.02, y:-0.63, z:0.33, lx:-0.10, ly:-0.79, lz:-0.24, duration:0.35, ease:'sine.out'}, 9.85);
+tl.to(F, {fov:30, duration:0.65}, 9.45);
+
+/* 카메라 — 단일 연속 오비탈 */
+tl.to(C, {theta:6.25, duration:9.0, ease:'none'}, 0);
+tl.to(C, {radius:5.05, h:0.02,  lookY:-0.78, duration:1.9}, 0.05);
+tl.to(C, {radius:6.0,  h:1.55,  lookY:0.08,  duration:1.1}, 2.15);
+tl.to(C, {radius:4.6,  h:-0.12, lookY:-0.42, duration:1.7}, 3.3);
+tl.to(C, {radius:5.0,  h:0.42,  lookY:-0.05, duration:1.1}, 5.35);
+tl.to(C, {radius:5.55, h:0.82,  lookY:0.3,   duration:1.5}, 6.7);
+tl.to(C, {radius:6.3,  h:0.95,  lookY:-0.05, duration:1.0}, 8.2);
+tl.to({}, {duration:0.2}, 10.3);
+
+/* ---------------- 프로스트 와이프 (좌→우: 헤드라인부터 드러남) ---------------- */
+var frost=document.getElementById('frost');
+gsap.to(frost, {clipPath:'inset(0% 0% 0% 100%)', webkitClipPath:'inset(0% 0% 0% 100%)', ease:'none',
+  scrollTrigger:{trigger:'#s0', start:'top top', end:'24% top', scrub:true,
+    onLeave:function(){frost.style.visibility='hidden';},
+    onEnterBack:function(){frost.style.visibility='visible';}}});
+
+/* ---------------- 패널 연출 ---------------- */
+function clipFor(panel){
+  if(panel.classList.contains('left'))  return 'inset(0% 100% 0% 0% round 26px)';
+  if(panel.classList.contains('right')) return 'inset(0% 0% 0% 100% round 26px)';
+  return 'inset(48% 0% 48% 0% round 26px)';
+}
+gsap.utils.toArray('.space[data-panel]').forEach(function(sp){
+  var panel=sp.querySelector('.panel');
+  var lines=sp.querySelectorAll('.ln i');
+  var revs=sp.querySelectorAll('.rev');
+  var ghost=sp.querySelector('.ghost');
+  var startClip=clipFor(panel);
+  gsap.set(panel,{clipPath:startClip, webkitClipPath:startClip});
+  gsap.set(lines,{yPercent:115});
+  gsap.set(revs,{y:26,opacity:0});
+  if(sp.dataset.fx==='tilt') gsap.set(panel,{rotationX:9, transformPerspective:900, y:34});
+
+  var t2=gsap.timeline({
+    scrollTrigger:{trigger:sp, start:'top 55%', end:'bottom 60%', toggleActions:'play reverse play reverse'}
+  });
+  t2.to(panel,{clipPath:'inset(0% 0% 0% 0% round 26px)', webkitClipPath:'inset(0% 0% 0% 0% round 26px)',
+    rotationX:0, y:0, duration:0.9, ease:'power3.inOut'},0);
+  t2.to(lines,{yPercent:0, duration:0.85, stagger:0.12, ease:'power4.out'},0.18);
+  t2.to(revs,{y:0, opacity:1, duration:0.7, stagger:0.09, ease:'power3.out'},0.28);
+  if(ghost) t2.fromTo(ghost,{opacity:0,scale:1.12},{opacity:1,scale:1,duration:0.9,ease:'power2.out'},0);
+
+  if(sp.id==='s1'){
+    var bignum=sp.querySelector('#bignum'), bo={v:0};
+    t2.to(bo,{v:141,duration:1.1,ease:'power2.out',
+      onUpdate:function(){bignum.textContent=Math.round(bo.v);}},0.35);
+  }
+  if(sp.id==='s4'){
+    t2.fromTo('#s4 .sblabels span',{filter:'brightness(1)'},
+      {filter:'brightness(1.9)',duration:0.15,stagger:0.1,yoyo:true,repeat:1,ease:'sine.inOut'},0.7);
+    t2.fromTo('#s4 .sbmark',{scaleY:0},{scaleY:1,duration:0.4,ease:'back.out(2)'},0.6);
+  }
+  if(sp.id==='s5'){
+    gsap.set('#s5 .jq .arr',{scale:0});
+    gsap.set('#s5 .jq small',{opacity:0,y:6});
+    t2.to('#s5 .jq .arr',{scale:1,duration:0.45,stagger:0.13,ease:'power2.inOut'},0.45);
+    t2.to('#s5 .jq small',{opacity:1,y:0,duration:0.4,stagger:0.13},0.55);
+    t2.fromTo('#s5 .jstep i',{scale:0},{scale:1,duration:0.4,stagger:0.12,ease:'back.out(2.4)'},0.4);
+  }
+  if(ghost) gsap.fromTo(ghost,{yPercent:26},{yPercent:-26, ease:'none',
+    scrollTrigger:{trigger:sp, start:'top bottom', end:'bottom top', scrub:true}});
+});
+
+/* 히어로 등장 + 스크롤 퇴장 */
+gsap.set('#s0 .ln i',{yPercent:115});
+gsap.set('#s0 .rev',{y:30,opacity:0});
+gsap.timeline({delay:0.3})
+  .to('#s0 .ln i',{yPercent:0,duration:1.0,stagger:0.14,ease:'power4.out'},0)
+  .to('#s0 .rev',{y:0,opacity:1,duration:0.9,stagger:0.12,ease:'power3.out'},0.25);
+gsap.to('.hero-inner',{opacity:0, y:-70, scale:0.97, ease:'none',
+  scrollTrigger:{trigger:'#s0', start:'26% top', end:'85% top', scrub:true}});
+gsap.to('.hero-scrim',{opacity:0, ease:'none',
+  scrollTrigger:{trigger:'#s0', start:'26% top', end:'75% top', scrub:true}});
+gsap.to('.scroll-cue',{opacity:0, ease:'none',
+  scrollTrigger:{trigger:'#s0', start:'26% top', end:'45% top', scrub:true}});
+
+/* 진행 레일 */
+var dots=document.querySelectorAll('#rail .dot');
+['s0','s1','s2','s3','s4','s5'].forEach(function(id,i){
+  ScrollTrigger.create({trigger:'#'+id, start:'top 50%', end:'bottom 50%',
+    onToggle:function(self){ if(self.isActive){ dots.forEach(function(d,j){ d.classList.toggle('on', j===i); }); } }});
+});
+
+/* 이동 버튼 */
+document.querySelectorAll('[data-goto]').forEach(function(b){
+  b.addEventListener('click', function(){
+    var el=document.getElementById(b.getAttribute('data-goto'));
+    if(el) el.scrollIntoView({behavior: RM?'auto':'smooth'});
+  });
+});
+
+/* 내비 / HUD */
+var nav=document.getElementById('nav'), hud=document.getElementById('hud');
+window.addEventListener('scroll', function(){
+  nav.classList.toggle('on', window.scrollY>40);
+  hud.classList.toggle('on', window.scrollY>window.innerHeight*1.2);
+}, {passive:true});
+ScrollTrigger.create({trigger:'#s5', start:'top 65%', end:'bottom top',
+  onToggle:function(s){ hud.classList.toggle('off', s.isActive); }});
+
+var hudStage=document.getElementById('hudStage'), hudMm=document.getElementById('hudMm');
+var lastStage=-1, lastMm=-1;
+function updateHUD(){
+  var mm=Math.round(A.mm);
+  if(mm!==lastMm){ hudMm.textContent=mm; lastMm=mm; }
+  var s=stageOf(A.mm);
+  if(s!==lastStage){
+    hudStage.textContent=STAGES[s].name;
+    document.documentElement.style.setProperty('--stage', STAGES[s].css);
+    lastStage=s;
+  }
+  return s;
+}
+
+/* 마우스 시차 & 커서 글로우 */
+var mx=0,my=0,smx=0,smy=0, glowEl=document.getElementById('glow');
+if(!RM && !('ontouchstart' in window)){
+  window.addEventListener('mousemove', function(e){
+    mx=(e.clientX/window.innerWidth-0.5)*2;
+    my=(e.clientY/window.innerHeight-0.5)*2;
+    if(glowEl) glowEl.style.transform='translate('+(e.clientX-280)+'px,'+(e.clientY-280)+'px)';
+  }, {passive:true});
+}else if(glowEl){ glowEl.style.display='none'; }
+
+/* ---------------- 렌더 루프 ---------------- */
+var clock=new THREE.Clock();
+var lookA=new THREE.Vector3();
+function frame(){
+  var dt=Math.min(clock.getDelta(),0.05), t=clock.elapsedTime;
+  var s=updateHUD();
+
+  skyMat.uniforms.uTop.value.lerp(segC(SKY_TOP,A.sky,tmpA),0.08);
+  skyMat.uniforms.uBot.value.lerp(segC(SKY_BOT,A.sky,tmpB),0.08);
+  scene.fog.color.lerp(segC(FOGC,A.sky,tmpA),0.08);
+  key.color.lerp(segC(KEYC,A.sky,tmpA),0.08);
+  key.intensity=segN(KEYI,A.sky);
+  hemi.intensity=segN(HEMI,A.sky);
+  renderer.toneMappingExposure=segN(EXPO,A.sky);
+
+  waterClip.constant=A.level;
+  if(A.level>-1.9){
+    surf.visible=true;
+    var rad=Math.sqrt(Math.max(0.02, Rin*Rin-A.level*A.level))-0.015;
+    surf.scale.set(rad,rad,1);
+    surf.position.y=A.level+0.006;
+  }else surf.visible=false;
+  surfMat.uniforms.uT.value=t;
+  surfMat.uniforms.uAmp.value=A.amp;
+  surfMat.uniforms.uDeep.value.lerp(DEEPS[s],0.05);
+  surfMat.uniforms.uShallow.value.lerp(SHALS[s],0.05);
+  waterVol.material.color.lerp(VOLS[s],0.05);
+
+  rainMat.opacity=A.rainO;
+  if(A.rainO>0.01){
+    for(var i=0;i<RN;i++){
+      var y=rpos[i*3+1]-rsp[i]*dt*16;
+      var x=rpos[i*3], z=rpos[i*3+2];
+      if(y<-2.55 || (x*x+z*z<1.62 && y<1.72)) seed(i,true);
+      else rpos[i*3+1]=y;
+    }
+    rainGeo.attributes.position.needsUpdate=true;
+  }
+
+  var fT=A.floatT, bobAmp=RM?0.25:1;
+  var bob=(Math.sin(t*1.25)*0.055+Math.sin(t*2.3)*0.018)*bobAmp;
+  var floatY=Math.max(0, A.level+0.42+bob);
+  var ang=t*0.22, dr=0.36*fT;
+  houseG.position.set(Math.cos(ang)*dr, lerp(0,floatY,fT), Math.sin(ang)*dr);
+  houseG.rotation.z=Math.sin(t*0.9)*0.06*fT*bobAmp;
+  houseG.rotation.x=Math.cos(t*0.7)*0.05*fT*bobAmp;
+  houseG.rotation.y=Math.sin(t*0.3)*0.1*fT;
+
+  drops.forEach(function(d){ d.position.y=Math.sin(t*1.4+d.userData.ph)*0.05; d.rotation.y=t*0.4+d.userData.ph; });
+
+  M.winGlow.emissiveIntensity=1.5*A.win*(1-A.inT);
+  M.lamp.emissiveIntensity += (((LAMP_Y<A.level)?0.05:1.6)-M.lamp.emissiveIntensity)*0.08;
+  IM.scr.emissiveIntensity=0.25+A.inT*(1.1+0.55*Math.sin(t*5));
+  roomL.intensity=A.inT*1.25;
+  if(A.inT>0.4){
+    var rk=(t*0.8)%1;
+    phoneRing.scale.setScalar(1+rk*1.6);
+    phoneRingMat.opacity=(1-rk)*0.7*(A.inT-0.4)/0.6;
+  }else phoneRingMat.opacity=0;
+
+  interiorG.visible = A.inT>0.005;
+  var ext=1-0.9*A.inT;
+  for(var fi2=0; fi2<FADES.length; fi2++){ FADES[fi2].opacity=ext; FADES[fi2].depthWrite=A.inT<0.45; }
+  M.winGlow.opacity=1-A.inT;
+  glassMat.opacity=0.13*clamp(1-A.inT*2.2,0,1);
+  fresMat.uniforms.uO.value=clamp(1-A.inT*2.2,0,1);
+
+  riskRing.material.color.lerp(STAGES[s].col,0.07);
+  riskRing.material.emissive.copy(riskRing.material.color);
+  riskRing.material.emissiveIntensity=1.3+A.alert*(0.7+0.7*Math.sin(t*7));
+
+  edgeMat.opacity=0.85*A.edges;
+  if(A.ping>0.01){
+    var pk=(t*0.9)%1;
+    ping.scale.setScalar(1+pk*2.4);
+    pingMat.opacity=(1-pk)*0.8*A.ping;
+  }else pingMat.opacity=0;
+  if(A.scan>0.01){
+    var sk=(t*0.45)%1, ss=1.05+sk*1.8;
+    scan.scale.set(ss,ss,1);
+    scan.position.y=-2.05+sk*3.4;
+    scanMat.opacity=(1-sk)*0.6*A.scan;
+  }else scanMat.opacity=0;
+
+  smx+=(mx-smx)*0.06; smy+=(my-smy)*0.06;
+  var par=1-A.mix*0.85;
+  var ox=Math.sin(C.theta)*C.radius+smx*0.55*par;
+  var oy=C.h+smy*0.35*par;
+  var oz=Math.cos(C.theta)*C.radius;
+  camera.position.set(lerp(ox,I.x,A.mix), lerp(oy,I.y,A.mix), lerp(oz,I.z,A.mix));
+  lookA.set(lerp(smx*0.2*par,I.lx,A.mix), lerp(C.lookY,I.ly,A.mix), lerp(0,I.lz,A.mix));
+  camera.lookAt(lookA);
+  camera.fov=F.fov; camera.updateProjectionMatrix();
+
+  renderer.render(scene,camera);
+  requestAnimationFrame(frame);
+}
+frame();
+gsap.from(canvas,{opacity:0,duration:1.4,ease:'power2.out'});
+
+window.addEventListener('resize', function(){
+  camera.aspect=window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth,window.innerHeight);
+});
+})();
+//__JS_END__
+</script>
+</body>
+</html>
